@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Assembly V1.2</title>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js"></script>
+
+  <!-- importmap MUST be first — resolves bare 'three' specifiers inside GLTFLoader -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three":          "https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js",
+      "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.168.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <style>
+    *, *::before, *::after { box-sizing:border-box; margin:0; padding:0; }
+    :root { --fg:#f0f4ff; --muted:rgba(240,244,255,.42); --accent:#4aaeff; --bg:#07090f; }
+    html,body { height:100%; background:var(--bg); overflow-x:hidden;
+                font-family:'Inter',system-ui,sans-serif; }
+
+    #canvas { position:fixed; top:0; right:0; width:75vw; height:100vh; z-index:0; display:block; }
+
+    #text-col { position:fixed; top:0; left:0; width:25vw; height:100vh; z-index:10;
+                border-right:1px solid rgba(255,255,255,.06); pointer-events:none; }
+    .slide { position:absolute; inset:0; display:flex; flex-direction:column;
+             justify-content:center; padding:0 28px 0 32px;
+             opacity:0; transform:translateY(14px);
+             transition:opacity .5s ease, transform .5s ease; }
+    .slide.on { opacity:1; transform:translateY(0); }
+    .kicker   { font-size:9px; font-weight:500; letter-spacing:.22em; text-transform:uppercase;
+                color:var(--accent); margin-bottom:14px; }
+    .headline { font-size:clamp(1.25rem,1.8vw,1.8rem); font-weight:700; line-height:1.12;
+                letter-spacing:-.025em; color:var(--fg); margin-bottom:14px; }
+    .body     { font-size:12.5px; line-height:1.75; color:var(--muted); }
+
+    #prog      { position:fixed; left:0; top:0; width:2px; height:100vh; z-index:20;
+                  background:rgba(255,255,255,.06); }
+    #prog-fill { width:100%; height:0%; background:var(--accent); transition:height .08s linear; }
+
+    #loader { position:fixed; inset:0; z-index:100; background:var(--bg);
+              display:flex; flex-direction:column; align-items:center; justify-content:center;
+              gap:16px; transition:opacity .6s ease; }
+    #loader.gone { opacity:0; pointer-events:none; }
+    #lstatus { font-size:10px; letter-spacing:.18em; text-transform:uppercase;
+               color:var(--muted); text-align:center; max-width:340px; }
+    #lerror  { font-size:11px; color:#f77; max-width:380px; text-align:center;
+               line-height:1.6; display:none; margin-top:4px; }
+    .bar     { width:220px; height:1px; background:rgba(255,255,255,.1); }
+    #bar     { height:100%; width:0; background:var(--accent); transition:width .2s linear; }
+
+    #driver  { height:600vh; position:relative; z-index:1; pointer-events:none; }
+  </style>
+</head>
+<body>
+
+<div id="loader">
+  <div id="lstatus">Loading 3D engine…</div>
+  <div class="bar"><div id="bar"></div></div>
+  <div id="lerror"></div>
+</div>
+
+<div id="prog"><div id="prog-fill"></div></div>
+<canvas id="canvas"></canvas>
+
+<div id="text-col">
+  <div class="slide on" id="s0">
+    <p class="kicker">Product overview</p>
+    <h2 class="headline">Assembly<br>V1.2</h2>
+    <p class="body">Scroll to open the enclosure and explore the hardware inside.</p>
+  </div>
+  <div class="slide" id="s1">
+    <p class="kicker">Opening up</p>
+    <h2 class="headline">Inside the<br>hardware</h2>
+    <p class="body">Every component placed with purpose on a purpose-built PCB.</p>
+  </div>
+  <div class="slide" id="s2">
+    <p class="kicker">The board</p>
+    <h2 class="headline">First capability<br>headline</h2>
+    <p class="body">Replace with your real feature description — this is the hero moment where the PCB fills the screen.</p>
+  </div>
+  <div class="slide" id="s3">
+    <p class="kicker">Capability 02</p>
+    <h2 class="headline">Panel-mount<br>design</h2>
+    <p class="body">The metal flange seats flush against any standard door or panel — tool-free install, vibration-resistant retention.</p>
+  </div>
+  <div class="slide" id="s4">
+    <p class="kicker">Scan to connect</p>
+    <h2 class="headline">Instant device<br>pairing</h2>
+    <p class="body">QR code on the rear flange links directly to setup, firmware, and documentation — no app required.</p>
+  </div>
+</div>
+
+<div id="driver"></div>
+
+<script type="module">
+import * as THREE          from 'three';
+import { GLTFLoader }      from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+gsap.registerPlugin(ScrollTrigger);
+
+// Guard: verify critical imports resolved
+if (typeof THREE === 'undefined') { document.getElementById('lstatus').textContent = 'ERROR: Three.js failed to load'; }
+if (typeof mergeGeometries !== 'function') { document.getElementById('lstatus').textContent = 'ERROR: BufferGeometryUtils failed to load'; }
+
+// ── Yield to browser so DOM paints and "unresponsive" never fires ─────────────
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+// ── Status helpers ────────────────────────────────────────────────────────────
+const $       = id => document.getElementById(id);
+const status  = msg => { $('lstatus').textContent = msg; };
+const setBar  = pct => { $('bar').style.width = pct + '%'; };
+const fatal   = msg => {
+  $('lerror').textContent = msg;
+  $('lerror').style.display = 'block';
+  status('');
+  console.error(msg);
+};
+
+// ── Renderer ──────────────────────────────────────────────────────────────────
+status('Starting renderer…');
+const canvas = $('canvas');
+const cw = () => innerWidth  * 0.75;
+const ch = () => innerHeight;
+
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  renderer.setSize(cw(), ch());
+  renderer.outputColorSpace    = THREE.SRGBColorSpace;
+  renderer.toneMapping         = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.3;
+} catch (e) { fatal('WebGL unavailable: ' + e.message); throw e; }
+
+// ── Scene / Camera ────────────────────────────────────────────────────────────
+const scene  = new THREE.Scene();
+scene.background = new THREE.Color(0x07090f);
+const camera = new THREE.PerspectiveCamera(42, cw() / ch(), 0.001, 100000);
+
+// ── Lights ────────────────────────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const key  = new THREE.DirectionalLight(0xffffff, 3.0); key.position.set(5,20,12);  scene.add(key);
+const fill = new THREE.DirectionalLight(0x6699ff, 1.0); fill.position.set(-8,5,-6); scene.add(fill);
+const rim  = new THREE.DirectionalLight(0xffffff, 0.8); rim.position.set(0,-5,-15); scene.add(rim);
+const spot = new THREE.SpotLight(0x44aaff, 0, 0, Math.PI/5, 0.4);
+scene.add(spot, spot.target);
+
+// ── Materials ─────────────────────────────────────────────────────────────────
+const MAT = {
+  top:     new THREE.MeshStandardMaterial({ color:0xb8c2cc, metalness:.55, roughness:.40 }),
+  base:    new THREE.MeshStandardMaterial({ color:0xa0aab4, metalness:.60, roughness:.35 }),
+  flange:  new THREE.MeshStandardMaterial({ color:0xd0d8e0, metalness:.75, roughness:.25 }),
+  battery: new THREE.MeshStandardMaterial({ color:0x282c30, metalness:.30, roughness:.65 }),
+  pcb:     new THREE.MeshStandardMaterial({ color:0x1b5e20, metalness:.10, roughness:.50 }),
+};
+
+const MESH    = {};
+const GRP_KEYS = ['top','base','flange','battery','pcb'];
+let   doorMat   = null;
+let   doorPanel = null;
+let   qrMat     = null;
+let   scanMat   = null;
+let   scanLine  = null;
+let   qrMeshRef = null;   // full QR mesh — render loop moves scanLine relative to it
+let   qrSize    = 0;      // stored so render loop can compute scanLine Y
+
+// ── Camera state (tweened by GSAP) ────────────────────────────────────────────
+const S = {
+  topY:0, baseY:0, flangeX:0, battX:0,
+  camRadius:1, camPhi:28, camTheta:15,
+  camCx:0, camCy:0, camCz:0, spotI:0,
+  doorOpacity:0, qrOpacity:0, scanY:0,
+};
+
+// ── Slides ────────────────────────────────────────────────────────────────────
+let cur = 0;
+const SLIDES = GRP_KEYS.map((_,i) => $('s'+i));
+function show(i) {
+  if (i===cur) return;
+  SLIDES[cur]?.classList.remove('on');
+  SLIDES[i]?.classList.add('on');
+  cur = i;
+}
+
+// ── Geometry collection (normalised for merge compat) ─────────────────────────
+function geoFromMesh(mesh) {
+  mesh.updateWorldMatrix(true, false);
+  const src = mesh.geometry;
+  if (!src?.attributes?.position) return null;
+  const c = src.clone();
+  c.applyMatrix4(mesh.matrixWorld);
+  const out = new THREE.BufferGeometry();
+  // Clone the attributes so c can be safely GC'd (do NOT call c.dispose — out shares the buffers)
+  out.setAttribute('position', c.attributes.position.clone());
+  if (c.attributes.normal) out.setAttribute('normal', c.attributes.normal.clone());
+  if (c.index) out.setIndex(c.index.clone());
+  return out;
+}
+
+// ── Load & async process ──────────────────────────────────────────────────────
+status('Downloading model…');
+
+new GLTFLoader().load(
+  './Assembly_V1.2.gltf',
+
+  async (gltf) => {
+    try {
+      await tick();
+      status('Finding assembly root…');
+
+      // Find the node whose children ARE the named component instances.
+      // We match by child names, not the parent name, because the GLTF scene
+      // itself may share the same name as the root assembly node.
+      const COMPONENT_PREFIXES = ['Top Enclosure','Base Plate','Metal Flange','Battery Pack','Board~'];
+      const isComponentNode = o =>
+        o.children.length > 5 &&
+        o.children.some(c => COMPONENT_PREFIXES.some(p => (c.name||'').startsWith(p)));
+
+      let root = null;
+      gltf.scene.traverse(o => { if (!root && isComponentNode(o)) root = o; });
+
+      if (!root) {
+        // Last resort: deepest node with most children
+        let best = gltf.scene;
+        gltf.scene.traverse(o => { if (o.children.length > best.children.length) best = o; });
+        root = best;
+        console.warn('⚠ Component root not found by name — using deepest node:', root.name, root.children.length, 'children');
+      } else {
+        console.log('✓ Component root:', root.name, '|', root.children.length, 'children');
+        console.log('Sample names:', [...root.children].slice(0,6).map(c=>c.name));
+      }
+
+      // Add to scene so world matrices are computed
+      scene.add(gltf.scene);
+      gltf.scene.updateWorldMatrix(true, true);
+      await tick();
+
+      // ── Sort children into buckets ────────────────────────────────────────
+      const children = [...root.children];
+      const total    = children.length;
+      const B = { top:[], base:[], flange:[], battery:[], pcb:[] };
+
+      // Normalise: lowercase + underscore→space, so we match regardless of
+      // whether Three.js sanitised "Top Enclosure" → "Top_Enclosure"
+      const norm = s => (s||'').toLowerCase().replace(/_/g,' ');
+
+      for (let i = 0; i < total; i++) {
+        const n = norm(children[i].name);
+        if      (n.startsWith('top enclosure')) B.top.push(children[i]);
+        else if (n.startsWith('base plate'))    B.base.push(children[i]);
+        else if (n.startsWith('metal flange'))  B.flange.push(children[i]);
+        else if (n.startsWith('battery pack'))  B.battery.push(children[i]);
+        else                                     B.pcb.push(children[i]);
+
+        if (i % 1000 === 0) {
+          status(`Sorting nodes… ${i} / ${total}`);
+          setBar(Math.round(i / total * 30));   // 0–30%
+          await tick();
+        }
+      }
+
+      console.table({
+        top: B.top.length, base: B.base.length,
+        flange: B.flange.length, battery: B.battery.length, pcb: B.pcb.length,
+      });
+      // If top/base/flange/battery are all 0 the model won't explode — check the names above
+      // Sample names across the full children array so we can see all component types
+      const allC = [...root.children];
+      const sampleIdx = [0, 500, 1000, 3000, 6000, 9000, 12000, 13000, 14000, 15000, 15500, 15800, 16000, allC.length-1];
+      console.log('=== NAME SAMPLES ===');
+      sampleIdx.filter(i=>i<allC.length).forEach(i => console.log('['+i+']', allC[i].name));
+      // Also: all unique base names (strip trailing _N)
+      const baseNames = [...new Set(allC.map(c => c.name.replace(/_\d+$/,'')))];
+      console.log('=== UNIQUE BASE NAMES ('+baseNames.length+') ===', baseNames.sort());
+      if (!B.top.length && !B.base.length) {
+        console.warn('⚠ No structural components found — check UNIQUE BASE NAMES above');
+      }
+
+      // ── Merge each bucket into one mesh ───────────────────────────────────
+      const box = new THREE.Box3();
+      let barBase = 30;
+
+      for (let ki = 0; ki < GRP_KEYS.length; ki++) {
+        const key   = GRP_KEYS[ki];
+        const nodes = B[key];
+        if (!nodes.length) { console.warn(key + ': empty'); continue; }
+
+        // Collect geometries with periodic yields
+        const geos = [];
+        for (let i = 0; i < nodes.length; i++) {
+          nodes[i].traverse(child => {
+            if (!child.isMesh) return;
+            const g = geoFromMesh(child);
+            if (g) geos.push(g);
+          });
+
+          if (i % 100 === 0) {
+            status(`${key}: collecting geometry… ${i} / ${nodes.length}`);
+            setBar(barBase + Math.round(i / nodes.length * 10));
+            await tick();
+          }
+        }
+
+        barBase += 10;   // 10% of bar per group = 50% total for 5 groups
+
+        if (!geos.length) { console.warn(key + ': no geos'); continue; }
+
+        status(`${key}: merging ${geos.length} geometries…`);
+        await tick();
+
+        let merged = null;
+        try { merged = mergeGeometries(geos, false); }
+        catch(e) { console.warn(key + ': mergeGeometries threw:', e.message); }
+        if (!merged) { console.warn(key + ': falling back to first geometry'); merged = geos[0]; }
+        if (!merged) { console.warn(key + ': no geometry at all, skipping'); continue; }
+        geos.forEach((g,i) => { if (i>0) g.dispose(); });
+
+        merged.computeVertexNormals();
+        merged.computeBoundingBox();
+
+        const mesh = new THREE.Mesh(merged, MAT[key]);
+        scene.add(mesh);
+        MESH[key] = mesh;
+        if (merged.boundingBox) box.union(merged.boundingBox);
+
+        status(`${key} ✓`);
+        setBar(barBase);
+        await tick();
+      }
+
+      scene.remove(gltf.scene);
+
+      const size = box.getSize(new THREE.Vector3());
+      const cen  = box.getCenter(new THREE.Vector3());
+      console.log('size', size, 'centre', cen);
+
+      if (!isFinite(size.length()) || size.length() < 0.0001) {
+        fatal('Bounding box is zero or NaN — no geometry was merged. Open Console (F12) for details.');
+        return;
+      }
+
+      setBar(100);
+      setup(size, cen);
+
+    } catch (e) {
+      fatal('Processing error: ' + e.message);
+      console.error(e);
+    }
+  },
+
+  (xhr) => {
+    const pct = xhr.total > 0 ? Math.round(xhr.loaded / xhr.total * 100) : null;
+    if (pct !== null) {
+      status('Downloading model… ' + pct + '%');
+      // Bar from 0–30% represents the download phase; merge uses 30–100%
+    }
+  },
+
+  (err) => { fatal('Load failed: ' + (err?.message || String(err))); }
+);
+
+// ── Post-process setup ────────────────────────────────────────────────────────
+function setup(size, cen) {
+  status('Setting up animation…');
+
+  const sW = size.x, sH = size.y, sD = size.z;
+  const ext = Math.max(sW, sD);
+
+  spot.position.set(cen.x, cen.y + sH*4, cen.z);
+  spot.target.position.copy(cen);
+  spot.distance = sH * 12;
+
+  const fovR   = THREE.MathUtils.degToRad(42);
+  const fitRad = (ext / 2) / Math.tan(fovR / 2) * 1.5;
+
+  // Door panel — thin flat slab (real door thickness), slides into the U-clamp from left
+  // dpD is thin so the flange U-bracket visibly wraps around the door edge
+  const dpW = ext * 8.0;
+  const dpH = Math.max(sH * 4.0, ext * 3.2);
+  const dpD = Math.max(sD, ext) * 0.028;   // genuinely thin — real door panel, not a cube
+  doorMat = new THREE.MeshStandardMaterial({
+    color: 0x3a4055, metalness: 0.45, roughness: 0.55,
+    transparent: true, opacity: 0,
+  });
+  doorPanel = new THREE.Mesh(new THREE.BoxGeometry(dpW, dpH, dpD), doorMat);
+  doorPanel.position.set(cen.x - dpW, cen.y, cen.z + sD * 0.30);
+  scene.add(doorPanel);
+
+  // ── QR code on flange back face ───────────────────────────────────────────
+  qrSize = ext * 0.38;
+
+  // Canvas QR texture — 29×29 module grid (QR v3 look)
+  const qrCanvas = document.createElement('canvas');
+  qrCanvas.width = qrCanvas.height = 464;
+  const qc = qrCanvas.getContext('2d');
+  const M = 29, ms = Math.floor(qrCanvas.width * 0.86 / M);
+  const qOff = Math.floor((qrCanvas.width - ms * M) / 2);
+  qc.fillStyle = '#ffffff'; qc.fillRect(0, 0, qrCanvas.width, qrCanvas.height);
+  qc.fillStyle = '#000000';
+
+  // Finder pattern helper (7×7 + 1px quiet zone, standard QR corners)
+  const finder = (r, c) => {
+    for (let dr = 0; dr < 7; dr++) for (let dc = 0; dc < 7; dc++) {
+      const ring = Math.min(dr, 6-dr, dc, 6-dc);
+      if (ring !== 1) qc.fillRect(qOff+(c+dc)*ms, qOff+(r+dr)*ms, ms, ms);
+    }
+  };
+  finder(0, 0); finder(0, M-7); finder(M-7, 0);
+
+  // Timing strips (row 6 and col 6, between finders)
+  for (let i = 8; i < M-8; i++) {
+    if (i%2===0) { qc.fillRect(qOff+i*ms, qOff+6*ms, ms, ms); qc.fillRect(qOff+6*ms, qOff+i*ms, ms, ms); }
+  }
+
+  // Alignment pattern (version 3, centre at row 22 col 22)
+  const align = (r, c) => {
+    for (let dr = 0; dr < 5; dr++) for (let dc = 0; dc < 5; dc++) {
+      const ring = Math.min(dr, 4-dr, dc, 4-dc);
+      if (ring !== 1) qc.fillRect(qOff+(c+dc)*ms, qOff+(r+dc)*ms, ms, ms);
+    }
+  };
+  align(20, 20);
+
+  // Pseudo-random data fill (deterministic, looks realistic)
+  const bits = [1,0,1,1,0,1,0,0,1,1,0,1,1,0,0,1,0,1,0,1,1,0,1,0,0,1,1,0,1,0,
+                0,1,0,0,1,1,0,1,1,0,0,1,0,1,0,1,0,0,1,1,0,0,1,0,1,1,0,1,0,0,
+                1,1,0,1,0,0,1,0,1,1,0,0,1,1,0,1,0,1,0,0,1,0,1,1,0,1,0,0,1,1];
+  let bi = 0;
+  for (let r = 0; r < M; r++) for (let c = 0; c < M; c++) {
+    const inFinder  = (r<9&&c<9)||(r<9&&c>=M-8)||(r>=M-8&&c<9);
+    const inTiming  = r===6||c===6;
+    const inAlign   = r>=20&&r<25&&c>=20&&c<25;
+    const inFormat  = (r<9&&(c===8||c===M-8))||(c<9&&r===8);
+    if (inFinder||inTiming||inAlign||inFormat) continue;
+    if (bits[bi++%bits.length]) qc.fillRect(qOff+c*ms, qOff+r*ms, ms, ms);
+  }
+
+  qrMat = new THREE.MeshBasicMaterial({
+    map: new THREE.CanvasTexture(qrCanvas),
+    transparent: true, opacity: 0,
+  });
+  qrMeshRef = new THREE.Mesh(new THREE.PlaneGeometry(qrSize, qrSize), qrMat);
+  // Position at flange back face — visible when camera is at theta=180
+  qrMeshRef.position.set(cen.x, cen.y, cen.z - sD * 0.52);
+  qrMeshRef.rotation.y = Math.PI;   // normal faces -Z → visible from back camera
+  scene.add(qrMeshRef);
+
+  // ── Scan line ─────────────────────────────────────────────────────────────
+  const slH = qrSize * 0.025;
+  scanMat = new THREE.MeshBasicMaterial({ color:0x00ff88, transparent:true, opacity:0, side:THREE.DoubleSide });
+  // Glow overlay — slightly wider, lower opacity
+  const glowMat = new THREE.MeshBasicMaterial({ color:0x00ff88, transparent:true, opacity:0.18, side:THREE.DoubleSide });
+  scanLine = new THREE.Group();
+  const slCore = new THREE.Mesh(new THREE.PlaneGeometry(qrSize * 0.98, slH),         scanMat);
+  const slGlow = new THREE.Mesh(new THREE.PlaneGeometry(qrSize * 0.98, slH * 3.5),   glowMat);
+  scanLine.add(slCore, slGlow);
+  scanLine.position.set(cen.x, cen.y + qrSize * 0.5, cen.z - sD * 0.519);
+  scanLine.rotation.y = Math.PI;
+  scene.add(scanLine);
+
+  Object.assign(S, {
+    camRadius:fitRad, camPhi:8, camTheta:5,
+    // Offset lookAt left so PCB sits right of centre in the canvas
+    camCx:cen.x - ext * 0.18, camCy:cen.y, camCz:cen.z,
+  });
+
+  const eUp   =  sH  * 2.2;
+  const eDown = -sH  * 1.8;
+  const eOut  =  ext * 2.4;
+
+  const tl = gsap.timeline({ defaults:{ ease:'power2.inOut' } });
+
+  // ── Phase 0 → 1.0  (scroll 0–20%): enclosure peels open ─────────────────
+  tl.to(S, { topY:eUp,     duration:1.0 }, 0.0)
+    .to(S, { baseY:eDown,  duration:1.0 }, 0.0)
+    .to(S, { flangeX:eOut, duration:0.9 }, 0.05)
+    .to(S, { battX:-eOut,  duration:0.9 }, 0.05)
+    .to(S, { spotI:6,      duration:0.8 }, 0.4)
+    .to(S, { camRadius:fitRad*0.82, camPhi:10, camTheta:3, duration:0.9 }, 0.4);
+
+  // ── Phase 1.1 → 2.1  (scroll 20–38%): PCB rushes forward as hero ─────────
+  tl.to(S, {
+    camRadius: fitRad * 0.26,
+    camPhi:    8,
+    camTheta:  0,
+    duration:  1.0,
+    ease:      'power3.in',
+  }, 1.1)
+  .to(S, { camRadius: fitRad * 0.30, duration: 0.3, ease: 'power2.out' }, 2.1);
+
+  // ── Phase 2.4 → 3.8  (scroll 38–62%): REASSEMBLE + shrink back (cap1) ────
+  tl.to(S, {
+    topY:0, baseY:0, flangeX:0, battX:0,   // snap enclosure back together
+    camRadius: fitRad * 1.1,                 // zoom out — full product visible
+    camPhi:    14,                           // slight tilt, still flat
+    camCx:     cen.x,                        // re-centre
+    spotI:     2,
+    duration:  1.4,
+  }, 2.4);
+
+  // ── Phase 3.8 → 5.0  (scroll ~58–76%): rotate 180° to reveal flange / door (cap2) ──
+  tl.to(S, {
+    camTheta:  180,              // orbit camera to back of product
+    camPhi:    12,               // stay flat — horizontal view
+    camRadius: fitRad * 1.05,   // slight zoom out — full product framed
+    spotI:     3,
+    duration:  1.2,
+  }, 3.8)
+  .to(S,                  { doorOpacity: 1,             duration: 0.45, ease: 'power1.in'  }, 4.2)
+  .to(doorPanel.position, { x: cen.x + ext * 1.6,      duration: 0.65, ease: 'power2.out' }, 4.2)   // slide into U-clamp
+
+  // ── Phase 5.0 → 5.4  (scroll ~72–77%): QR code fades in on flange ──────────
+  tl.to(S, { qrOpacity: 1, duration: 0.4 }, 5.0);
+
+  // ── Phase 5.3 → 6.5  (scroll ~76–93%): scan line sweeps top→bottom ────────
+  tl.to(S, { scanY: 1, duration: 1.2, ease: 'none' }, 5.3);
+
+  // ── Phase 6.5 → 7.0  (scroll 93–100%): hold on QR ───────────────────────
+  tl.to(S, { camRadius: fitRad * 1.05, duration: 0.5 }, 6.5);   // no-op hold
+
+  ScrollTrigger.create({
+    trigger: '#driver', start:'top top', end:'bottom bottom',
+    scrub: 1.8, animation: tl,
+    onUpdate: self => {
+      $('prog-fill').style.height = (self.progress*100) + '%';
+      const p = self.progress;
+      if      (p < 0.10) show(0);   // intro — closed assembly
+      else if (p < 0.26) show(1);   // inside the hardware — opens
+      else if (p < 0.36) show(2);   // PCB hero close-up
+      else if (p < 0.54) show(2);   // cap1 — reassembles, shrinks back
+      else if (p < 0.72) show(3);   // cap2 — door-mount reveal
+      else               show(4);   // QR scan
+    },
+  });
+
+  $('loader').classList.add('gone');
+  loop();
+}
+
+// ── Render loop ───────────────────────────────────────────────────────────────
+function loop() {
+  requestAnimationFrame(loop);
+
+  if (MESH.top)     MESH.top.position.y     = S.topY;
+  if (MESH.base)    MESH.base.position.y    = S.baseY;
+  if (MESH.flange)  MESH.flange.position.x  = S.flangeX;
+  if (MESH.battery) MESH.battery.position.x = S.battX;
+  if (doorMat)  doorMat.opacity = S.doorOpacity;
+  if (qrMat)    qrMat.opacity   = S.qrOpacity;
+  if (scanLine && qrMeshRef) {
+    const atBottom = S.scanY > 0.97;
+    scanMat.opacity = atBottom ? 0 : S.qrOpacity * 0.92;
+    scanLine.children[1].material.opacity = atBottom ? 0 : S.qrOpacity * 0.18;
+    // sweep from top (+qrSize/2) to bottom (-qrSize/2) as scanY goes 0→1
+    scanLine.position.y = qrMeshRef.position.y + qrSize * (0.5 - S.scanY);
+  }
+
+  spot.intensity = S.spotI;
+
+  // Spherical camera — cap at 88° to prevent lookAt pole flip
+  const phi    = Math.min(S.camPhi, 88);
+  const phiR   = THREE.MathUtils.degToRad(phi);
+  const thetaR = THREE.MathUtils.degToRad(S.camTheta);
+  const r      = S.camRadius;
+  const h      = r * Math.cos(phiR);
+
+  camera.position.set(
+    S.camCx + h * Math.sin(thetaR),
+    S.camCy + r * Math.sin(phiR),
+    S.camCz + h * Math.cos(thetaR),
+  );
+  camera.lookAt(S.camCx, S.camCy, S.camCz);
+
+  renderer.render(scene, camera);
+}
+
+// ── Resize ────────────────────────────────────────────────────────────────────
+window.addEventListener('resize', () => {
+  renderer.setSize(cw(), ch());
+  camera.aspect = cw() / ch();
+  camera.updateProjectionMatrix();
+});
+</script>
+</body>
+</html>
